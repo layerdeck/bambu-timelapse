@@ -1,20 +1,52 @@
-# Secret scanning config. `task secrets` runs gitleaks over the working tree
-# and over history; this file only narrows where it looks.
+# Secret scanning config. `task security:secrets` runs gitleaks over the
+# working tree and over git history; this file only narrows where it looks.
+#
+# Source of truth: openserbia/go-template/.gitleaks.toml. Copy verbatim into
+# every repo and append a REPO OVERRIDES block at the bottom for findings
+# verified as non-credentials in that repo.
+#
+# Use [[allowlists]] (plural), never the deprecated singular [allowlist]:
+# gitleaks refuses to load a config that mixes the two, so a repo appending an
+# override to a singular baseline fails closed with "Failed to load config".
 [extend]
 useDefault = true
 
-[allowlist]
-description = "Paths that are not source"
+[[allowlists]]
+description = "Paths that are not this repository's source"
+# Patterns match the path relative to the repo root and are deliberately NOT
+# anchored with ^: several repos are monorepos where the same trees appear one
+# level down (svc/vendor/, dash/build/, web/node_modules/). Anchoring these to
+# the root let 80+ vendored and build-output findings through in izjava.rs.
 paths = [
-  # The one file that is supposed to hold a real access code, and is
-  # gitignored for exactly that reason. Scanning it turns every local run red
-  # for a secret that was never going anywhere.
-  '''^\.env$''',
-  # Build output, caches and tool state: not ours, and regenerated.
-  '''^build/''',
-  '''^staging/''',
-  '''^\.devbox/''',
-  '''^\.task/''',
-  '''^\.idea/''',
-  '''^\.code-review-graph/''',
+  # Real credentials live here by design, and it is gitignored for that
+  # reason. Scanning it turns every local run red for a secret that was never
+  # going anywhere. .env.example is scanned as normal, since it is committed,
+  # and the `git` pass still reports a .env that was ever committed.
+  '''(^|/)\.env$''',
+  '''(^|/)\.env\.local$''',
+  # Vendored dependencies: other people's test fixtures, and a rewrite away
+  # from anything we could fix.
+  '''(^|/)vendor/''',
+  '''(^|/)node_modules/''',
+  '''(^|/)\.venv/''',
+  # Build output, generated clients, caches and tool state.
+  '''(^|/)build/''',
+  '''(^|/)dist/''',
+  '''(^|/)\.svelte-kit/''',
+  '''(^|/)\.devbox/''',
+  '''(^|/)\.task/''',
+  '''(^|/)\.trivycache/''',
+  '''(^|/)\.idea/''',
+  '''(^|/)\.code-review-graph/''',
+]
+
+# ─────────────────────────────────────────────────────────────────────────
+# REPO OVERRIDES: findings verified as non-credentials. Each entry records
+# what was checked and why it is not a secret.
+# ─────────────────────────────────────────────────────────────────────────
+
+[[allowlists]]
+description = "Timelapse staging tree: captured frames and render scratch, regenerated on every run."
+paths = [
+  '''(^|/)staging/''',
 ]

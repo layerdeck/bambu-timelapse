@@ -1,54 +1,6 @@
 {
   "lockfile_version": "1",
   "packages": {
-    "gci@latest": {
-      "last_modified": "2026-08-12T11:28:58Z",
-      "resolved": "github:NixOS/nixpkgs/044bfe75bfe4c7bbe043dc17b5e42ea823b84a09#gci",
-      "source": "devbox-search",
-      "version": "0.14.0",
-      "systems": {
-        "aarch64-darwin": {
-          "outputs": [
-            {
-              "name": "out",
-              "path": "/nix/store/rm59kzlmawrjdz3d53pxg4qsdgcw9r08-gci-0.14.0",
-              "default": true
-            }
-          ],
-          "store_path": "/nix/store/rm59kzlmawrjdz3d53pxg4qsdgcw9r08-gci-0.14.0"
-        },
-        "aarch64-linux": {
-          "outputs": [
-            {
-              "name": "out",
-              "path": "/nix/store/q3x8x5m49nyy0qnwsyzw5c2rvxhyd6lv-gci-0.14.0",
-              "default": true
-            }
-          ],
-          "store_path": "/nix/store/q3x8x5m49nyy0qnwsyzw5c2rvxhyd6lv-gci-0.14.0"
-        },
-        "x86_64-darwin": {
-          "outputs": [
-            {
-              "name": "out",
-              "path": "/nix/store/6127sq7ja6v97nf748dagf2p1p2dgppr-gci-0.14.0",
-              "default": true
-            }
-          ],
-          "store_path": "/nix/store/6127sq7ja6v97nf748dagf2p1p2dgppr-gci-0.14.0"
-        },
-        "x86_64-linux": {
-          "outputs": [
-            {
-              "name": "out",
-              "path": "/nix/store/k18506x4ly3vch7s457kg7g7yfqh8vhf-gci-0.14.0",
-              "default": true
-            }
-          ],
-          "store_path": "/nix/store/k18506x4ly3vch7s457kg7g7yfqh8vhf-gci-0.14.0"
-        }
-      }
-    },
     "git@latest": {
       "last_modified": "2026-08-12T11:28:58Z",
       "resolved": "github:NixOS/nixpkgs/044bfe75bfe4c7bbe043dc17b5e42ea823b84a09#git",
@@ -114,10 +66,6 @@
     "github:openserbia/go-flake#go_1_27_0": {
       "last_modified": "2026-08-20T17:28:17Z",
       "resolved": "github:openserbia/go-flake/a940a206b47227f54e7286f5eb77f70e67d20635?lastModified=1787246897&narHash=sha256-Pw3Y3B9noJmPqoV%2FSvFrC3UO32CCHswiSrM7e7a7a70%3D#go_1_27_0"
-    },
-    "github:openserbia/go-flake#gofumpt_0_11_0": {
-      "last_modified": "2026-08-20T17:28:17Z",
-      "resolved": "github:openserbia/go-flake/a940a206b47227f54e7286f5eb77f70e67d20635?lastModified=1787246897&narHash=sha256-Pw3Y3B9noJmPqoV%2FSvFrC3UO32CCHswiSrM7e7a7a70%3D#gofumpt_0_11_0"
     },
     "github:openserbia/go-flake#golangci-lint_2_13_1": {
       "last_modified": "2026-08-20T17:28:17Z",

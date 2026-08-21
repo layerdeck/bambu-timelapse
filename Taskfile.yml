@@ -22,15 +22,31 @@ tasks:
 
   fmt:
     desc: Format
+    # golangci-lint v2 runs formatters itself, configured under `formatters:`
+    # in .golangci.yml. Shelling out to standalone gci and gofumpt here would
+    # apply the same two rewriters a second time, from separately pinned
+    # binaries that can drift from the ones golangci-lint has vendored. One
+    # tool, one config, one version.
     cmds:
-      - gci write -s standard -s default -s "prefix(github.com/openserbia)" --skip-generated .
-      - gofumpt -l -w .
+      - golangci-lint fmt
+
+  vet:
+    desc: Report standard library symbols newer than the go directive in go.mod
+    # `go test` runs stdversion by default from Go 1.27 on, but the lint
+    # workflow does not run tests. This is the standalone gate: it catches a
+    # go.mod left behind on an older go directive while the code has already
+    # started using symbols from a newer standard library, which otherwise
+    # only surfaces for whoever builds with the older toolchain.
+    deps: [ deps ]
+    cmds:
+      - go vet -stdversion ./...
 
   lint:
     desc: Format then lint
     deps: [deps]
     cmds:
       - task: fmt
+      - task: vet
       - golangci-lint run
 
   hooks:
@@ -54,8 +70,8 @@ tasks:
     # .gitleaks.toml allowlists .env and the build/cache trees; everything
     # else, including untracked files, is scanned.
     cmds:
-      - gitleaks dir . --redact --no-banner
-      - gitleaks git --redact --no-banner
+      - gitleaks dir . --redact --no-banner --verbose
+      - gitleaks git --redact --no-banner --verbose
 
   test:
     desc: Unit tests
