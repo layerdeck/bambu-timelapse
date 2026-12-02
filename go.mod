@@ -24,8 +24,3 @@ require (
 	golang.org/x/sync v0.21.0 // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
 )
-
-// Remove after publishing github.com/layerdeck/bambu-mqtt v0.1.0: until then
-// the module resolves only from a sibling checkout, so CI and the Docker
-// build fail on this branch.
-replace github.com/layerdeck/bambu-mqtt => ../bambu-mqtt
