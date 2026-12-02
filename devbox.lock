@@ -63,13 +63,13 @@
       "last_modified": "2026-07-24T05:48:35Z",
       "resolved": "github:NixOS/nixpkgs/335f0738cb2fa9708f3f428e39d2eae975d1338d?lastModified=1784872115&narHash=sha256-THPEF2po0fsoH8gNtp%2BAe0XFDJH3N%2Fol7xO3v6VMTJU%3D"
     },
-    "github:openserbia/go-flake#go_1_27_0": {
-      "last_modified": "2026-08-20T17:28:17Z",
-      "resolved": "github:openserbia/go-flake/a940a206b47227f54e7286f5eb77f70e67d20635?lastModified=1787246897&narHash=sha256-Pw3Y3B9noJmPqoV%2FSvFrC3UO32CCHswiSrM7e7a7a70%3D#go_1_27_0"
+    "github:openserbia/go-flake#go_1_27_4": {
+      "last_modified": "2026-11-30T18:31:22Z",
+      "resolved": "github:openserbia/go-flake/41164e1ec2e6241bc0be3663cf15fae78800f9c6?lastModified=1796063482&narHash=sha256-LxcGwas4FHVekVhoHcZeLnuNppa1%2BFVPr2g9hC7yrfo%3D#go_1_27_4"
     },
-    "github:openserbia/go-flake#golangci-lint_2_13_1": {
-      "last_modified": "2026-08-20T17:28:17Z",
-      "resolved": "github:openserbia/go-flake/a940a206b47227f54e7286f5eb77f70e67d20635?lastModified=1787246897&narHash=sha256-Pw3Y3B9noJmPqoV%2FSvFrC3UO32CCHswiSrM7e7a7a70%3D#golangci-lint_2_13_1"
+    "github:openserbia/go-flake#golangci-lint_2_15_0": {
+      "last_modified": "2026-11-30T18:31:22Z",
+      "resolved": "github:openserbia/go-flake/41164e1ec2e6241bc0be3663cf15fae78800f9c6?lastModified=1796063482&narHash=sha256-LxcGwas4FHVekVhoHcZeLnuNppa1%2BFVPr2g9hC7yrfo%3D#golangci-lint_2_15_0"
     },
     "github:openserbia/go-flake#govulncheck_1_7_0": {
       "last_modified": "2026-08-20T17:28:17Z",
