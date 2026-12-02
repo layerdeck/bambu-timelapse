@@ -486,3 +486,7 @@ reach a commit, the scan is the alarm and not the fix. Rotate the value. For
 the printer that means Settings → WLAN on the machine, and it is the only
 thing that helps, since the old code is in every clone and in the runner's
 cache whatever you rewrite the history into.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

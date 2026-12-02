@@ -41,6 +41,7 @@ archives:
     name_template: '{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
     files:
       - README.md
+      - LICENSE
 
 checksum:
   # The name the previous hand-rolled release used, kept so a download script
