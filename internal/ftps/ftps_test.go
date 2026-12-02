@@ -1,9 +1,21 @@
 package ftps
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 )
+
+func TestCopyLimitedReadsOneBytePastTheBound(t *testing.T) {
+	var dst bytes.Buffer
+	n, err := copyLimited(&dst, strings.NewReader("12345"), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 5 || dst.String() != "12345" {
+		t.Fatalf("copyLimited = %d %q", n, dst.String())
+	}
+}
 
 func TestPasvAddrUsesTheDialledHost(t *testing.T) {
 	// The address in the reply is the one the printer believes it has, which

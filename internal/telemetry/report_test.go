@@ -41,9 +41,10 @@ func TestTaskIDPrefersWhicheverDispatchPathIsLive(t *testing.T) {
 		"cloud": {`{"print":{"task_id":"1180941693","lan_task_id":"0"}}`, "1180941693"},
 		// A LAN print does the reverse. Reading only task_id would silently
 		// break resume for every LAN print.
-		"lan":  {`{"print":{"task_id":"0","lan_task_id":"77"}}`, "77"},
-		"none": {`{"print":{"task_id":"0","lan_task_id":"0"}}`, ""},
-		"job":  {`{"print":{"job_id":"42"}}`, "42"},
+		"lan":     {`{"print":{"task_id":"0","lan_task_id":"77"}}`, "77"},
+		"none":    {`{"print":{"task_id":"0","lan_task_id":"0"}}`, ""},
+		"job":     {`{"print":{"job_id":"42"}}`, ""},
+		"subtask": {`{"print":{"subtask_id":"43"}}`, ""},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

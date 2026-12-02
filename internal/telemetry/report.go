@@ -53,6 +53,16 @@ type State struct {
 	fields map[string]any
 }
 
+// LifecycleEvidence is what one report explicitly says about a job. State is
+// merged across deltas for ordinary telemetry, but lifecycle creation must
+// not treat an old merged task id as evidence from a new report.
+type LifecycleEvidence struct {
+	State     string
+	HasState  bool
+	TaskID    string
+	HasTaskID bool
+}
+
 // NewState returns an empty merged view.
 func NewState() *State {
 	return &State{fields: make(map[string]any, reportFields)}
@@ -78,6 +88,46 @@ func (s *State) Merge(payload []byte) bool {
 		s.fields[k] = v
 	}
 	return true
+}
+
+// Evidence reads only lifecycle fields present in this report. It uses
+// task_id with lan_task_id fallback, matching State.TaskID without borrowing
+// either value from an earlier delta.
+func Evidence(payload []byte) (LifecycleEvidence, bool) {
+	var msg map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &msg); err != nil {
+		return LifecycleEvidence{}, false
+	}
+	raw, ok := msg["print"]
+	if !ok {
+		return LifecycleEvidence{}, false
+	}
+	var section map[string]any
+	if err := json.Unmarshal(raw, &section); err != nil {
+		return LifecycleEvidence{}, false
+	}
+	evidence := LifecycleEvidence{}
+	if state, ok := stringField(section["gcode_state"]); ok {
+		evidence.State, evidence.HasState = state, true
+	}
+	for _, key := range []string{"task_id", "lan_task_id"} {
+		if taskID, ok := stringField(section[key]); ok && taskID != "" && taskID != "0" {
+			evidence.TaskID, evidence.HasTaskID = taskID, true
+			break
+		}
+	}
+	return evidence, true
+}
+
+func stringField(value any) (string, bool) {
+	switch v := value.(type) {
+	case string:
+		return v, true
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64), true
+	default:
+		return "", false
+	}
 }
 
 // forgetPreviousJob clears the outgoing job's fields when a report announces
@@ -179,7 +229,7 @@ func (s *State) JobName() string { return s.String("subtask_name") }
 // notice, since the service still records perfectly well, it just starts a
 // fresh session on every restart.
 func (s *State) TaskID() string {
-	for _, key := range []string{"task_id", "subtask_id", "lan_task_id", "job_id"} {
+	for _, key := range []string{"task_id", "lan_task_id"} {
 		if v := s.String(key); v != "" && v != "0" {
 			return v
 		}

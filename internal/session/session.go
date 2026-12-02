@@ -78,6 +78,17 @@ type Session struct {
 	// booted mid-print. The caption must say so: reporting elapsed-since-we-started
 	// as the print duration is a lie the video itself contradicts.
 	Partial bool `json:"partial"`
+	// StartObserved tells lifecycle reporting whether this process saw a new
+	// job begin. A recovered RUNNING or PAUSE session has a useful StartedAt
+	// for the video, but no trustworthy observed start timestamp.
+	StartObserved bool `json:"start_observed"`
+	// Identity fields stay nil until the printer archive yields complete
+	// evidence. JSON null makes old and incomplete state explicit to later
+	// lifecycle delivery without making capture depend on it.
+	GCodeHash     *string `json:"gcode_hash"`
+	PlateName     *string `json:"plate_name"`
+	Engine        *string `json:"engine"`
+	SlicerVersion *string `json:"slicer_version"`
 
 	dir string
 }
@@ -109,6 +120,34 @@ func (s *Session) Save() error {
 	return os.Rename(tmp, filepath.Join(s.dir, stateFile))
 }
 
+// SaveIdentity atomically replaces the durable artifact identity. It updates
+// the live session only after the state-file rename succeeds, so a full disk
+// or failed filesystem cannot leave memory claiming evidence a restart loses.
+func (s *Session) SaveIdentity(gcodeHash, plateName, engine, slicerVersion string) error {
+	updated := *s
+	updated.GCodeHash = stringPtr(gcodeHash)
+	updated.PlateName = stringPtr(plateName)
+	updated.Engine = optionalStringPtr(engine)
+	updated.SlicerVersion = optionalStringPtr(slicerVersion)
+	if err := updated.Save(); err != nil {
+		return err
+	}
+	s.GCodeHash = updated.GCodeHash
+	s.PlateName = updated.PlateName
+	s.Engine = updated.Engine
+	s.SlicerVersion = updated.SlicerVersion
+	return nil
+}
+
+func stringPtr(value string) *string { return &value }
+
+func optionalStringPtr(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return stringPtr(value)
+}
+
 // Store manages the staging area.
 type Store struct {
 	root   string
@@ -130,9 +169,16 @@ func (st *Store) Root() string { return st.root }
 // FailedDir holds jobs kept for inspection after a failure.
 func (st *Store) FailedDir() string { return st.failed }
 
-// Create starts a session, or reopens an existing one for the same task.
-// Reopening is what a resume after a restart actually is.
+// Create starts an unobserved session, or reopens an existing one for the
+// same task. Call CreateObserved only when the service observed the start.
 func (st *Store) Create(taskID, jobName string, totalLayers, currentLayer int) (*Session, bool, error) {
+	return st.CreateObserved(taskID, jobName, totalLayers, currentLayer, false)
+}
+
+// CreateObserved starts a session with an explicit lifecycle observation.
+// Reopening is what a resume after a restart actually is, and preserves the
+// already-durable StartObserved value.
+func (st *Store) CreateObserved(taskID, jobName string, totalLayers, currentLayer int, observedStart bool) (*Session, bool, error) {
 	dir := filepath.Join(st.root, "job-"+sanitize(taskID))
 	if existing, err := load(dir); err == nil {
 		return existing, true, nil
@@ -147,8 +193,9 @@ func (st *Store) Create(taskID, jobName string, totalLayers, currentLayer int) (
 		LastLayer:   -1,
 		TotalLayers: totalLayers,
 		// >1 means the print was already under way when we first saw it.
-		Partial: currentLayer > 1,
-		dir:     dir,
+		Partial:       currentLayer > 1,
+		StartObserved: observedStart,
+		dir:           dir,
 	}
 	if err := s.Save(); err != nil {
 		return nil, false, err

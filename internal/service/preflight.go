@@ -73,6 +73,7 @@ func (s *Service) preflight(ctx context.Context) error {
 		})
 	}
 	checks = append(checks, s.captionChecks(sup)...)
+	checks = append(checks, s.layerdeckCheck())
 	checks = append(checks, s.printerChecks(ctx, sup)...)
 
 	var fatal []error
@@ -91,6 +92,20 @@ func (s *Service) preflight(ctx context.Context) error {
 		return fmt.Errorf("preflight: %w", errors.Join(fatal...))
 	}
 	return nil
+}
+
+// layerdeckCheck reports the local configuration only. Preflight deliberately
+// does not call Layerdeck: a remote outage must not stop camera capture, and
+// the eventual outbox owns delivery retries.
+func (s *Service) layerdeckCheck() check {
+	if !s.cfg.LayerdeckEnabled() {
+		return check{name: "layerdeck", detail: "disabled: LAYERDECK_API_URL is empty", ok: true}
+	}
+	detail := "configured: observed terminal lifecycle reporting enabled"
+	if s.cfg.LayerdeckPrinterID != "" {
+		detail += " for printer " + s.cfg.LayerdeckPrinterID
+	}
+	return check{name: "layerdeck", detail: detail, ok: true}
 }
 
 // found describes a lookup either way round, so a failed check never logs an

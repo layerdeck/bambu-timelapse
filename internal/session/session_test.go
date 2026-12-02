@@ -1,11 +1,99 @@
 package session
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestIdentityAndObservedStartPersistAcrossResume(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _, err := store.CreateObserved("task", "Bracket", 100, 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, plate, engine, version := "aabb", "Plate 2", "orca_slicer", "2.3.0"
+	s.GCodeHash = &hash
+	s.PlateName = &plate
+	s.Engine = &engine
+	s.SlicerVersion = &version
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	got, resumed, err := store.CreateObserved("task", "ignored", 0, 0, false)
+	if err != nil || !resumed {
+		t.Fatalf("resume=%v err=%v", resumed, err)
+	}
+	if !got.StartObserved || got.GCodeHash == nil || *got.GCodeHash != hash ||
+		got.PlateName == nil || *got.PlateName != plate || got.Engine == nil || *got.Engine != engine ||
+		got.SlicerVersion == nil || *got.SlicerVersion != version {
+		t.Fatalf("identity was not durable: %+v", got)
+	}
+}
+
+func TestOldStateDecodesWithoutIdentityOrObservedStart(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(store.Root(), "job-old")
+	if err := os.MkdirAll(dir, dirPerm); err != nil {
+		t.Fatal(err)
+	}
+	old := map[string]any{"task_id": "old", "job_name": "Bracket", "started_at": time.Now(), "frames": 1}
+	body, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, stateFile), body, filePerm); err != nil {
+		t.Fatal(err)
+	}
+	got, resumed, err := store.CreateObserved("old", "Bracket", 1, 1, false)
+	if err != nil || !resumed {
+		t.Fatalf("resume=%v err=%v", resumed, err)
+	}
+	if got.StartObserved || got.GCodeHash != nil || got.PlateName != nil || got.Engine != nil || got.SlicerVersion != nil {
+		t.Fatalf("old state invented lifecycle identity: %+v", got)
+	}
+}
+
+func TestSaveIdentityLeavesMemoryAndDiskUntouchedWhenSaveFails(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _, err := store.Create("atomic", "Bracket", 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldHash := "old"
+	s.GCodeHash = &oldHash
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	originalDir := s.dir
+	blocker := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(blocker, []byte("x"), filePerm); err != nil {
+		t.Fatal(err)
+	}
+	s.dir = blocker
+	if err := s.SaveIdentity("new", "Plate 1", "bambu_studio", "2.1.0"); err == nil {
+		t.Fatal("SaveIdentity accepted an unwritable state path")
+	}
+	if s.GCodeHash == nil || *s.GCodeHash != oldHash {
+		t.Fatalf("live identity changed after failed save: %+v", s)
+	}
+	s.dir = originalDir
+	reloaded, resumed, err := store.Create("atomic", "Bracket", 1, 1)
+	if err != nil || !resumed || reloaded.GCodeHash == nil || *reloaded.GCodeHash != oldHash {
+		t.Fatalf("disk identity changed after failed save: resumed=%v session=%+v err=%v", resumed, reloaded, err)
+	}
+}
 
 func TestCreateThenReopenIsAResume(t *testing.T) {
 	store, err := NewStore(t.TempDir())

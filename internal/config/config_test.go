@@ -190,3 +190,103 @@ func TestBinariesCanBePinnedToAPath(t *testing.T) {
 		t.Fatalf("binaries = %q/%q", cfg.FFmpegBin, cfg.FFprobeBin)
 	}
 }
+
+func TestLayerdeckIsDisabledWhenURLIsEmpty(t *testing.T) {
+	setPrinterEnv(t)
+	t.Setenv("MEDIA_API_URL", "http://media.internal/upload")
+	t.Setenv("MEDIA_API_TOKEN", "token")
+	t.Setenv("LAYERDECK_API_URL", "")
+	t.Setenv("LAYERDECK_API_TOKEN", "")
+	t.Setenv("LAYERDECK_PRINTER_ID", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("empty LAYERDECK_API_URL should disable the bridge: %v", err)
+	}
+	if cfg.LayerdeckEnabled() {
+		t.Fatal("LayerdeckEnabled() = true with an empty URL")
+	}
+}
+
+func TestDisabledLayerdeckIgnoresStaleInvalidLimits(t *testing.T) {
+	setPrinterEnv(t)
+	t.Setenv("MEDIA_API_URL", "http://media.internal/upload")
+	t.Setenv("MEDIA_API_TOKEN", "token")
+	t.Setenv("LAYERDECK_API_URL", "")
+	t.Setenv("LAYERDECK_ARCHIVE_MAX_MB", "not-a-number")
+	t.Setenv("LAYERDECK_GCODE_MAX_MB", "0")
+	t.Setenv("LAYERDECK_REQUEST_TIMEOUT", "61")
+	t.Setenv("LAYERDECK_SHUTDOWN_TIMEOUT", "-1")
+
+	if _, err := Load(); err != nil {
+		t.Fatalf("disabled Layerdeck rejected stale limits: %v", err)
+	}
+}
+
+func TestLayerdeckURLRequiresTokenAndValidPrinterID(t *testing.T) {
+	setPrinterEnv(t)
+	t.Setenv("MEDIA_API_URL", "http://media.internal/upload")
+	t.Setenv("MEDIA_API_TOKEN", "token")
+	t.Setenv("LAYERDECK_API_URL", "https://material.layerdeck.net")
+	t.Setenv("LAYERDECK_API_TOKEN", "")
+	t.Setenv("LAYERDECK_PRINTER_ID", "not-a-uuid")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("configured Layerdeck accepted missing token and malformed printer ID")
+	}
+	for _, want := range []string{"LAYERDECK_API_TOKEN", "LAYERDECK_PRINTER_ID"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %s", err, want)
+		}
+	}
+}
+
+func TestLayerdeckURLMustUseHTTP(t *testing.T) {
+	setPrinterEnv(t)
+	t.Setenv("LAYERDECK_API_URL", "ftp://material.layerdeck.net")
+	t.Setenv("LAYERDECK_API_TOKEN", "token")
+
+	if _, err := LoadPrinter(); err == nil || !strings.Contains(err.Error(), "LAYERDECK_API_URL") {
+		t.Fatalf("non-HTTP Layerdeck URL accepted: %v", err)
+	}
+}
+
+func TestLayerdeckLimitsHaveSafeDefaultsAndBounds(t *testing.T) {
+	setPrinterEnv(t)
+	setLayerdeckEnv(t)
+
+	cfg, err := LoadPrinter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LayerdeckArchiveMax != defaultLayerdeckArchiveMB*mib ||
+		cfg.LayerdeckGCodeMax != defaultLayerdeckGCodeMB*mib ||
+		cfg.LayerdeckRequestTimeout != defaultLayerdeckRequestSecs*time.Second ||
+		cfg.LayerdeckShutdownTimeout != defaultLayerdeckShutdownSecs*time.Second {
+		t.Fatalf("Layerdeck defaults = %+v", cfg)
+	}
+
+	t.Setenv("LAYERDECK_ARCHIVE_MAX_MB", "0")
+	t.Setenv("LAYERDECK_GCODE_MAX_MB", "1025")
+	t.Setenv("LAYERDECK_REQUEST_TIMEOUT", "0")
+	t.Setenv("LAYERDECK_SHUTDOWN_TIMEOUT", "61")
+	if _, err := LoadPrinter(); err == nil {
+		t.Fatal("out-of-range Layerdeck limits were accepted")
+	}
+}
+
+func setLayerdeckEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("LAYERDECK_API_URL", "https://material.layerdeck.net")
+	t.Setenv("LAYERDECK_API_TOKEN", "token")
+	t.Setenv("LAYERDECK_PRINTER_ID", "5e51e7d9-1a58-45d8-ae63-17c7505930e7")
+	for _, key := range []string{
+		"LAYERDECK_ARCHIVE_MAX_MB",
+		"LAYERDECK_GCODE_MAX_MB",
+		"LAYERDECK_REQUEST_TIMEOUT",
+		"LAYERDECK_SHUTDOWN_TIMEOUT",
+	} {
+		t.Setenv(key, "")
+	}
+}

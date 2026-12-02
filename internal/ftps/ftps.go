@@ -14,6 +14,7 @@ package ftps
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -138,23 +139,43 @@ func (c *Client) Retrieve(ctx context.Context, path string, timeout time.Duratio
 	return c.transfer(ctx, "RETR "+path, timeout)
 }
 
+// RetrieveTo copies one file to dst and rejects a body that exceeds limit.
+// The caller can stream a large archive to a file instead of holding the
+// whole printer object in memory.
+func (c *Client) RetrieveTo(ctx context.Context, path string, dst io.Writer, limit int64, timeout time.Duration) error {
+	if limit < 1 {
+		return errors.New("ftps retrieve limit must be positive")
+	}
+	return c.transferTo(ctx, "RETR "+path, dst, limit, timeout)
+}
+
 // transfer runs one data-channel command, in the order this server requires:
 // PASV, connect, send the command, and only then handshake.
 func (c *Client) transfer(ctx context.Context, cmd string, timeout time.Duration) ([]byte, error) {
+	var body bytes.Buffer
+	if err := c.transferTo(ctx, cmd, &body, -1, timeout); err != nil {
+		return nil, err
+	}
+	return body.Bytes(), nil
+}
+
+// transferTo runs one data-channel command, writing its response incrementally.
+// A negative limit means the historical small-response path has no size cap.
+func (c *Client) transferTo(ctx context.Context, cmd string, dst io.Writer, limit int64, timeout time.Duration) error {
 	_ = c.conn.SetDeadline(time.Now().Add(timeout))
 
 	reply, err := c.expect("PASV", ready)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	addr, err := pasvAddr(c.host, reply)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	plain, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return nil, fmt.Errorf("ftps data dial: %w", err)
+		return fmt.Errorf("ftps data dial: %w", err)
 	}
 	defer func() { _ = plain.Close() }()
 	_ = plain.SetDeadline(time.Now().Add(timeout))
@@ -162,32 +183,42 @@ func (c *Client) transfer(ctx context.Context, cmd string, timeout time.Duration
 	// The command before the handshake. Reversed, both ends wait for the
 	// other and the transfer times out with nothing to show for it.
 	if _, err := fmt.Fprintf(c.conn, "%s\r\n", cmd); err != nil {
-		return nil, fmt.Errorf("ftps %s: %w", cmd, err)
+		return fmt.Errorf("ftps %s: %w", cmd, err)
 	}
 
 	data := tls.Client(plain, c.tls)
 	if err := data.HandshakeContext(ctx); err != nil {
-		return nil, fmt.Errorf("ftps data handshake: %w", err)
+		return fmt.Errorf("ftps data handshake: %w", err)
 	}
 	if !data.ConnectionState().DidResume {
 		// Worth naming rather than letting the read fail: this is the failure
 		// that looks like a network fault and is not one.
-		return nil, errors.New("ftps data channel did not resume the control session")
+		return errors.New("ftps data channel did not resume the control session")
 	}
 
 	// 150, then the bytes, then 226.
 	if _, err := c.expect("", starting); err != nil {
-		return nil, err
+		return err
 	}
-	body, err := io.ReadAll(data)
+	count, err := copyLimited(dst, data, limit)
 	_ = data.Close()
 	if err != nil {
-		return nil, fmt.Errorf("ftps read: %w", err)
+		return fmt.Errorf("ftps read: %w", err)
 	}
 	if _, err := c.expect("", ready); err != nil {
-		return nil, err
+		return err
 	}
-	return body, nil
+	if limit >= 0 && count > limit {
+		return fmt.Errorf("ftps %s exceeds %d bytes", redact(cmd), limit)
+	}
+	return nil
+}
+
+func copyLimited(dst io.Writer, src io.Reader, limit int64) (int64, error) {
+	if limit < 0 {
+		return io.Copy(dst, src)
+	}
+	return io.Copy(dst, io.LimitReader(src, limit+1))
 }
 
 // command sends a line and returns the reply, or reads a reply when the line

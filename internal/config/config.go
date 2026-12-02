@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -27,6 +28,18 @@ const (
 	defaultPreviewSecs    = 20
 	defaultIntroSecs      = 2
 	defaultTailSecs       = 2
+
+	// Layerdeck reads printer-observed evidence, never capture output. These
+	// limits keep a malformed or unexpectedly huge printer file from turning
+	// a background identity lookup into unbounded memory or a stuck shutdown.
+	defaultLayerdeckArchiveMB    = 128
+	defaultLayerdeckGCodeMB      = 64
+	defaultLayerdeckRequestSecs  = 15
+	defaultLayerdeckShutdownSecs = 10
+	maxLayerdeckArchiveMB        = 512
+	maxLayerdeckGCodeMB          = 256
+	maxLayerdeckRequestSecs      = 60
+	maxLayerdeckShutdownSecs     = 60
 
 	mib = 1024 * 1024
 )
@@ -52,6 +65,16 @@ type Config struct {
 	// service passes them through without interpreting them, so it stays a
 	// timelapse recorder rather than a Telegram client.
 	APIFields map[string]string
+
+	// Layerdeck is optional lifecycle reporting. An empty URL turns it off;
+	// the media destination remains independent and keeps its existing rules.
+	LayerdeckAPIURL          string
+	LayerdeckAPIToken        string
+	LayerdeckPrinterID       string
+	LayerdeckArchiveMax      int64
+	LayerdeckGCodeMax        int64
+	LayerdeckRequestTimeout  time.Duration
+	LayerdeckShutdownTimeout time.Duration
 
 	StagingDir string
 	// OutputDir is where a local recording lands. Set only by the record
@@ -142,6 +165,14 @@ func load(needSink bool) (*Config, error) {
 		}
 		return n
 	}
+	boundedNum := func(key string, def, upper int) int {
+		n := num(key, def)
+		if n < 1 || n > upper {
+			errs = append(errs, fmt.Errorf("%s must be between 1 and %d", key, upper))
+			return def
+		}
+		return n
+	}
 	// sink fields are required only when the service will actually publish.
 	sink := func(key string) string {
 		if needSink {
@@ -167,32 +198,54 @@ func load(needSink bool) (*Config, error) {
 		}
 		return def
 	}
+	layerdeckURL := str("LAYERDECK_API_URL", "")
+	layerdeckArchiveMax := int64(defaultLayerdeckArchiveMB * mib)
+	layerdeckGCodeMax := int64(defaultLayerdeckGCodeMB * mib)
+	layerdeckRequestTimeout := time.Duration(defaultLayerdeckRequestSecs) * time.Second
+	layerdeckShutdownTimeout := time.Duration(defaultLayerdeckShutdownSecs) * time.Second
+	if layerdeckURL != "" {
+		layerdeckArchiveMax = int64(boundedNum("LAYERDECK_ARCHIVE_MAX_MB",
+			defaultLayerdeckArchiveMB, maxLayerdeckArchiveMB)) * mib
+		layerdeckGCodeMax = int64(boundedNum("LAYERDECK_GCODE_MAX_MB",
+			defaultLayerdeckGCodeMB, maxLayerdeckGCodeMB)) * mib
+		layerdeckRequestTimeout = time.Duration(boundedNum("LAYERDECK_REQUEST_TIMEOUT",
+			defaultLayerdeckRequestSecs, maxLayerdeckRequestSecs)) * time.Second
+		layerdeckShutdownTimeout = time.Duration(boundedNum("LAYERDECK_SHUTDOWN_TIMEOUT",
+			defaultLayerdeckShutdownSecs, maxLayerdeckShutdownSecs)) * time.Second
+	}
 
 	cfg := &Config{
-		Host:           req("PRINTER_HOST"),
-		Serial:         req("PRINTER_SERIAL"),
-		AccessCode:     req("PRINTER_ACCESS_CODE"),
-		PrinterName:    str("PRINTER_NAME", "printer"),
-		APIURL:         sink("MEDIA_API_URL"),
-		APIToken:       sink("MEDIA_API_TOKEN"),
-		StagingDir:     str("STAGING_DIR", "/staging"),
-		OutputDir:      str("OUTPUT_DIR", ""),
-		FPS:            num("TIMELAPSE_FPS", defaultFPS),
-		CaptureDelay:   time.Duration(num("CAPTURE_DELAY", defaultCaptureDelay)) * time.Second,
-		Crop:           str("CROP", ""),
-		Overlay:        flag("OVERLAY", true),
-		OverlayFont:    str("OVERLAY_FONT", ""),
-		FFmpegBin:      str("FFMPEG_BIN", "ffmpeg"),
-		FFprobeBin:     str("FFPROBE_BIN", "ffprobe"),
-		PreviewTimeout: time.Duration(num("PREVIEW_TIMEOUT", defaultPreviewSecs)) * time.Second,
-		Intro:          time.Duration(num("INTRO_HOLD", defaultIntroSecs)) * time.Second,
-		Tail:           time.Duration(num("TAIL_HOLD", defaultTailSecs)) * time.Second,
-		MinFrames:      num("MIN_FRAMES", defaultMinFrames),
-		FinalDelay:     time.Duration(num("FINAL_FRAME_DELAY", defaultFinalDelaySecs)) * time.Second,
-		CaptureTimeout: time.Duration(num("CAPTURE_TIMEOUT", defaultCaptureSecs)) * time.Second,
-		MinFree:        megabytes(num("MIN_FREE_MB", defaultMinFreeMB)),
-		FailedTTL:      time.Duration(num("FAILED_TTL_DAYS", defaultFailedTTLDays)) * 24 * time.Hour,
-		ListenAddr:     str("LISTEN_ADDR", ":8092"),
+		Host:                     req("PRINTER_HOST"),
+		Serial:                   req("PRINTER_SERIAL"),
+		AccessCode:               req("PRINTER_ACCESS_CODE"),
+		PrinterName:              str("PRINTER_NAME", "printer"),
+		APIURL:                   sink("MEDIA_API_URL"),
+		APIToken:                 sink("MEDIA_API_TOKEN"),
+		LayerdeckAPIURL:          layerdeckURL,
+		LayerdeckAPIToken:        str("LAYERDECK_API_TOKEN", ""),
+		LayerdeckPrinterID:       str("LAYERDECK_PRINTER_ID", ""),
+		LayerdeckArchiveMax:      layerdeckArchiveMax,
+		LayerdeckGCodeMax:        layerdeckGCodeMax,
+		LayerdeckRequestTimeout:  layerdeckRequestTimeout,
+		LayerdeckShutdownTimeout: layerdeckShutdownTimeout,
+		StagingDir:               str("STAGING_DIR", "/staging"),
+		OutputDir:                str("OUTPUT_DIR", ""),
+		FPS:                      num("TIMELAPSE_FPS", defaultFPS),
+		CaptureDelay:             time.Duration(num("CAPTURE_DELAY", defaultCaptureDelay)) * time.Second,
+		Crop:                     str("CROP", ""),
+		Overlay:                  flag("OVERLAY", true),
+		OverlayFont:              str("OVERLAY_FONT", ""),
+		FFmpegBin:                str("FFMPEG_BIN", "ffmpeg"),
+		FFprobeBin:               str("FFPROBE_BIN", "ffprobe"),
+		PreviewTimeout:           time.Duration(num("PREVIEW_TIMEOUT", defaultPreviewSecs)) * time.Second,
+		Intro:                    time.Duration(num("INTRO_HOLD", defaultIntroSecs)) * time.Second,
+		Tail:                     time.Duration(num("TAIL_HOLD", defaultTailSecs)) * time.Second,
+		MinFrames:                num("MIN_FRAMES", defaultMinFrames),
+		FinalDelay:               time.Duration(num("FINAL_FRAME_DELAY", defaultFinalDelaySecs)) * time.Second,
+		CaptureTimeout:           time.Duration(num("CAPTURE_TIMEOUT", defaultCaptureSecs)) * time.Second,
+		MinFree:                  megabytes(num("MIN_FREE_MB", defaultMinFreeMB)),
+		FailedTTL:                time.Duration(num("FAILED_TTL_DAYS", defaultFailedTTLDays)) * 24 * time.Hour,
+		ListenAddr:               str("LISTEN_ADDR", ":8092"),
 	}
 
 	return cfg, errors.Join(append(errs, validate(cfg)...)...)
@@ -223,13 +276,43 @@ func validate(cfg *Config) []error {
 	if cfg.Crop != "" && !cropSpec.MatchString(cfg.Crop) {
 		errs = append(errs, fmt.Errorf("CROP: %q is not w:h:x:y (e.g. 1920:820:0:260)", cfg.Crop))
 	}
+	errs = append(errs, validateLayerdeck(cfg)...)
 	return errs
 }
+
+func validateLayerdeck(cfg *Config) []error {
+	if !cfg.LayerdeckEnabled() {
+		return nil
+	}
+
+	var errs []error
+	parsed, err := url.ParseRequestURI(cfg.LayerdeckAPIURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		errs = append(errs, fmt.Errorf("LAYERDECK_API_URL: %q is not an absolute HTTP URL", cfg.LayerdeckAPIURL))
+	}
+	if cfg.LayerdeckAPIToken == "" {
+		errs = append(errs, errors.New("LAYERDECK_API_TOKEN is required when LAYERDECK_API_URL is set"))
+	}
+	if cfg.LayerdeckPrinterID != "" && !uuid.MatchString(cfg.LayerdeckPrinterID) {
+		errs = append(errs, fmt.Errorf("LAYERDECK_PRINTER_ID: %q is not a UUID", cfg.LayerdeckPrinterID))
+	}
+	return errs
+}
+
+// LayerdeckEnabled reports whether lifecycle reporting has been configured.
+// A token without a URL is ignored, which lets an operator disable the bridge
+// by blanking the one switch that opens any remote path.
+func (c *Config) LayerdeckEnabled() bool { return c.LayerdeckAPIURL != "" }
 
 // cropSpec matches ffmpeg's numeric crop form. Expressions are legal to
 // ffmpeg but rejected here: a config value that needs evaluating to check is a
 // config value that fails at the worst possible moment.
 var cropSpec = regexp.MustCompile(`^\d+:\d+:\d+:\d+$`)
+
+// uuid accepts the canonical UUID spelling used for an optional Layerdeck
+// printer record. The API owns version semantics; configuration only rejects
+// values that could never name one.
+var uuid = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // megabytes converts a configured MB value to bytes, clamping a negative
 // setting to zero rather than wrapping it into a huge uint64. A typo'd

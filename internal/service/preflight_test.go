@@ -100,6 +100,23 @@ func TestPreflightRefusesToStartWithoutFFmpeg(t *testing.T) {
 	}
 }
 
+func TestLayerdeckPreflightDescribesConfigurationWithoutProbe(t *testing.T) {
+	svc := testService(t)
+	disabled := svc.layerdeckCheck()
+	if !disabled.ok || !strings.Contains(disabled.detail, "disabled") {
+		t.Fatalf("disabled Layerdeck check = %+v", disabled)
+	}
+
+	svc.cfg.LayerdeckAPIURL = "https://material.layerdeck.net"
+	svc.cfg.LayerdeckPrinterID = "5e51e7d9-1a58-45d8-ae63-17c7505930e7"
+	configured := svc.layerdeckCheck()
+	if !configured.ok || !strings.Contains(configured.detail, "configured") ||
+		!strings.Contains(configured.detail, "observed terminal") ||
+		!strings.Contains(configured.detail, svc.cfg.LayerdeckPrinterID) {
+		t.Fatalf("configured Layerdeck check = %+v", configured)
+	}
+}
+
 func detailOf(t *testing.T, checks []check, name string) string {
 	t.Helper()
 	for _, c := range checks {

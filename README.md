@@ -52,8 +52,8 @@ asks the printer for a full snapshot and reconciles:
 | Printer says | Action |
 | --- | --- |
 | `RUNNING`, same `task_id` | Resume: keep the counter and the original start time |
-| `RUNNING`, different `task_id` | The old job ended while we were down, so post what was captured |
-| `FINISH` / `FAILED` / `IDLE` | Same: post if there are enough frames, else discard |
+| `RUNNING`, different `task_id` | Finalize the old media as an unknown outcome; it has no observed terminal lifecycle |
+| `FINISH` / `FAILED` / `IDLE` | Finalize stale media if there is enough footage, but do not claim a terminal lifecycle |
 | Anything in `failed/` | Retry the upload |
 
 Job identity is `task_id`, falling back to `lan_task_id`: a cloud-dispatched
@@ -71,6 +71,34 @@ and dropping them would blind the service until the next full snapshot.
 A capture that begins after layer 1 sets `partial`, and the caption says so.
 Reporting elapsed-since-we-started as the print duration would be a claim the
 video itself contradicts.
+
+### Layerdeck lifecycle bridge
+
+When `LAYERDECK_API_URL` is configured, the daemon writes a durable Layerdeck
+report only for a terminal MQTT delta it continuously observed for the same
+active session. `FINISH` becomes `completed` with result `success`; `FAILED`
+becomes `failed` with the terminal merged layer; and an active `RUNNING` or
+`PAUSE` transition to `IDLE` becomes `cancelled`. A startup-terminal snapshot,
+a terminal state after an MQTT gap, a mismatched task ID, and a job displaced
+by a new task have an unknown outcome: their media can still be finalized, but
+they never become a report or a successful caption.
+
+The report is queued before capture draining, minimum-frame discard, final
+frame delay, encoding, or media delivery. Its `ended_at` is the UTC instant of
+that terminal MQTT observation. `started_at` is present only when the process
+truly observed the start; a PAUSE-first or RUNNING-first recovery deliberately
+omits it. The durable outbox retries network, timeout, 429, and 5xx failures;
+permanent rejections and corrupt entries are parked for inspection without
+blocking later reports.
+
+Each report contains only lifecycle evidence. It always sends an empty
+`consumptions` array and never derives material usage from AMS percentages,
+slicer estimates, or the timelapse. A report also needs the exact archive
+identity: non-empty G-code hash and plate name. Missing or ambiguous 3MF
+archives, malformed selected plates, and incomplete identity skip only the
+Layerdeck report and leave capture, encode, and media delivery intact. Engine
+values, when present, are canonical `bambu_studio`, `orca_slicer`, or
+`prusa_slicer`.
 
 ## Printer setup
 
@@ -93,6 +121,13 @@ the literal string `"disable"` to an `rtsps://…:322/…` URL, and port 322 ope
 | `MEDIA_API_URL` | required to post | Endpoint that accepts a multipart video |
 | `MEDIA_API_TOKEN` | required to post | Bearer token for it |
 | `MEDIA_API_FIELDS` | unset | JSON object of extra form fields, posted verbatim |
+| `LAYERDECK_API_URL` | unset | Material API origin; enables observed lifecycle reporting |
+| `LAYERDECK_API_TOKEN` | required when enabled | Bearer token for Material |
+| `LAYERDECK_PRINTER_ID` | unset | Optional Layerdeck printer UUID |
+| `LAYERDECK_ARCHIVE_MAX_MB` | `128` | Maximum 3MF identity archive read (1–512 MiB) |
+| `LAYERDECK_GCODE_MAX_MB` | `64` | Maximum selected G-code identity read (1–256 MiB) |
+| `LAYERDECK_REQUEST_TIMEOUT` | `15` | Layerdeck HTTP deadline in seconds (1–60) |
+| `LAYERDECK_SHUTDOWN_TIMEOUT` | `10` | Layerdeck worker shutdown bound in seconds (1–60) |
 | `TIMELAPSE_FPS` | `20` | Playback rate |
 | `CAPTURE_DELAY` | `0` | Seconds to wait after a layer change before grabbing |
 | `CROP` | unset | ffmpeg crop `w:h:x:y` applied to video and cover |
