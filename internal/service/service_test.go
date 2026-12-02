@@ -13,10 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/layerdeck/bambu-mqtt/report"
+
 	"github.com/openserbia/bambu-timelapse/internal/config"
 	"github.com/openserbia/bambu-timelapse/internal/layerdeck"
 	"github.com/openserbia/bambu-timelapse/internal/session"
-	"github.com/openserbia/bambu-timelapse/internal/telemetry"
 )
 
 const testWait = 100 * time.Millisecond
@@ -548,7 +549,7 @@ func TestStartObservedTracksLiveTransitionsButNotStartupRecovery(t *testing.T) {
 func TestPausedStartupCreatesRecoverableUnobservedSession(t *testing.T) {
 	svc := testService(t)
 	svc.shutdownCtx = context.Background()
-	mergeState(t, svc, telemetry.StatePause, "paused-task", "/data/Metadata/plate_1.gcode")
+	mergeState(t, svc, report.StatePause, "paused-task", "/data/Metadata/plate_1.gcode")
 	svc.handle(svc.startObserved(true))
 	svc.rememberLifecycle()
 	mergeRunning(t, svc, "paused-task", "/data/Metadata/plate_1.gcode")
@@ -638,7 +639,7 @@ func assertPreviewWithIdentityError(t *testing.T, identityErr error) {
 func TestStartupRunningThenDelayedTaskIDIsNotAnObservedStart(t *testing.T) {
 	svc := testService(t)
 	svc.shutdownCtx = context.Background()
-	mergeState(t, svc, telemetry.StateRunning, "", "/data/Metadata/plate_1.gcode")
+	mergeState(t, svc, report.StateRunning, "", "/data/Metadata/plate_1.gcode")
 	svc.handle(svc.startObserved(true))
 	svc.rememberLifecycle()
 	mergeRunning(t, svc, "late-task", "/data/Metadata/plate_1.gcode")
@@ -677,7 +678,7 @@ func TestRepeatedRunningTaskChangeAndPauseDoNotInventStart(t *testing.T) {
 func TestReconnectSnapshotCannotClaimAnObservedStart(t *testing.T) {
 	svc := testService(t)
 	svc.shutdownCtx = context.Background()
-	svc.previousGCodeState = telemetry.StateIdle
+	svc.previousGCodeState = report.StateIdle
 	svc.lifecycleContinuous = false
 	mergeRunning(t, svc, "after-gap", "/data/Metadata/plate_1.gcode")
 	svc.handle(svc.startObserved(false))
@@ -1007,7 +1008,7 @@ func TestShutdownRejectsLateNonCooperativeArtifactResult(t *testing.T) {
 	}
 	svc.requestArtifacts(sess, "/data/Metadata/plate_1.gcode")
 	<-fetcher.started
-	svc.startFinalize(sess, telemetry.StateFinish)
+	svc.startFinalize(sess, report.StateFinish)
 
 	svc.shutdown()
 	select {
@@ -1043,7 +1044,7 @@ func TestTerminalFinalizationReleasesArtifactCoordination(t *testing.T) {
 		t.Fatal("artifact coordination did not complete")
 	}
 
-	svc.finalize(sess, telemetry.StateFinish, true)
+	svc.finalize(sess, report.StateFinish, true)
 	if artifactExists(svc, sess.TaskID) {
 		t.Fatal("terminal session kept completed artifact coordination")
 	}
@@ -1103,7 +1104,7 @@ func TestOldFinalizerCannotTouchReplacementSessionAfterArtifactWake(t *testing.T
 			close(awaitEntered)
 		}
 	}
-	svc.startFinalize(first, telemetry.StateFinish)
+	svc.startFinalize(first, report.StateFinish)
 	select {
 	case <-awaitEntered:
 	case <-time.After(time.Second):

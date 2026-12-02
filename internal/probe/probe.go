@@ -8,41 +8,26 @@ package probe
 
 import (
 	"context"
-	"crypto/tls"
+	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
-	"time"
 
-	mqtt "github.com/eclipse/paho.mqtt.golang"
+	bambuprobe "github.com/layerdeck/bambu-mqtt/probe"
 
 	"github.com/openserbia/bambu-timelapse/internal/camera"
 )
 
-const (
-	// MQTTPort carries telemetry; RTSPSPort carries the chamber camera and
-	// stays closed until LAN Only Liveview is enabled on the printer.
-	MQTTPort    = "8883"
-	RTSPSPort   = "322"
-	dialTimeout = 3 * time.Second
-	// connectWait bounds the auth handshake. This is a yes/no question, not a
-	// session worth waiting out.
-	connectWait = 10 * time.Second
-	// disconnectGraceMS lets the broker see a clean DISCONNECT rather than a
-	// dropped socket.
-	disconnectGraceMS = 250
-	// framePerm keeps the probe still owner-only, like everything else the
-	// service writes.
-	framePerm = 0o700
-)
+// framePerm keeps the probe still owner-only, like everything else the
+// service writes.
+const framePerm = 0o700
 
 // Names are stable so a log line or a grep finds the same check in both
-// callers.
+// callers. The first three are the shared module's.
 const (
-	CheckPrinter  = "printer"
-	CheckAccess   = "access"
-	CheckLiveview = "liveview"
+	CheckPrinter  = bambuprobe.CheckPrinter
+	CheckAccess   = bambuprobe.CheckAccess
+	CheckLiveview = bambuprobe.CheckLiveview
 	CheckCamera   = "camera"
 )
 
@@ -57,74 +42,42 @@ type Result struct {
 // worth asking: an unreachable printer cannot refuse an access code, and a
 // refused access code says nothing about the camera.
 //
+// The network checks are github.com/layerdeck/bambu-mqtt/probe's; this adds
+// the camera grab and names this service's settings in the failures.
+//
 // frame, when set, is where the test still is kept; otherwise it is taken to
 // a temporary file and discarded. A nil cam skips the grab, since the caller
 // has already reported the missing ffmpeg and does not need it twice.
 func Printer(ctx context.Context, host, accessCode string, cam *camera.Camera, frame string) []Result {
-	results := []Result{reachable(ctx, host)}
-	if !results[0].OK {
-		return append(results,
-			skipped(CheckAccess, host),
-			skipped(CheckLiveview, host),
-			skipped(CheckCamera, host))
+	shared := bambuprobe.Printer(ctx, host, accessCode, bambuprobe.Options{})
+	results := make([]Result, 0, len(shared)+1)
+	for _, r := range shared {
+		results = append(results, Result{Name: r.Name, Detail: r.Detail + hint(r), OK: r.OK})
 	}
-
-	results = append(results, access(host, accessCode), liveview(ctx, host))
+	if !shared[0].OK {
+		return append(results, Result{Name: CheckCamera, Detail: bambuprobe.Skipped(CheckCamera, host).Detail})
+	}
 	if cam == nil {
 		return results
 	}
 	return append(results, grab(ctx, cam, frame))
 }
 
-// reachable is the plainest question there is: does something answer on the
-// telemetry port at this address. A typo'd PRINTER_HOST and a printer that is
-// off look identical from here, and both are worth saying before anything
-// else is attempted.
-func reachable(ctx context.Context, host string) Result {
-	if err := dial(ctx, host, MQTTPort); err != nil {
-		return Result{Name: CheckPrinter, Detail: fmt.Sprintf(
-			"no answer from %s on %s: %v (wrong PRINTER_HOST, or the printer is off)",
-			host, MQTTPort, err)}
+// hint names the setting of this service that a failed check points at. A
+// skipped check has no error and gets none.
+func hint(r bambuprobe.Result) string {
+	if r.OK || r.Err == nil {
+		return ""
 	}
-	return Result{Name: CheckPrinter, Detail: net.JoinHostPort(host, MQTTPort), OK: true}
-}
-
-// access proves the LAN access code, which is the one credential this service
-// has and the one thing a printer will not tell you is wrong until you use
-// it. The broker refuses the CONNECT outright, so no subscription is needed.
-func access(host, accessCode string) Result {
-	opts := mqtt.NewClientOptions().
-		AddBroker("ssl://" + net.JoinHostPort(host, MQTTPort)).
-		SetClientID(fmt.Sprintf("bambu-probe-%d", time.Now().UnixNano())).
-		SetUsername("bblp").
-		SetPassword(accessCode).
-		SetTLSConfig(&tls.Config{InsecureSkipVerify: true}). //nolint:gosec // self-signed cert on the printer's own LAN address
-		SetConnectTimeout(connectWait)
-
-	client := mqtt.NewClient(opts)
-	token := client.Connect()
-	if !token.WaitTimeout(connectWait) {
-		return Result{Name: CheckAccess, Detail: fmt.Sprintf(
-			"no answer to the MQTT handshake within %s", connectWait)}
+	switch r.Name {
+	case CheckPrinter:
+		return " (wrong PRINTER_HOST, or the printer is off)"
+	case CheckAccess:
+		if !errors.Is(r.Err, context.DeadlineExceeded) {
+			return "; PRINTER_ACCESS_CODE is the setting"
+		}
 	}
-	if err := token.Error(); err != nil {
-		return Result{Name: CheckAccess, Detail: fmt.Sprintf(
-			"refused: %v (check PRINTER_ACCESS_CODE on the printer's network screen)", err)}
-	}
-	client.Disconnect(disconnectGraceMS)
-	return Result{Name: CheckAccess, Detail: "access code accepted", OK: true}
-}
-
-// liveview reads the printer setting off the port itself. 322 is closed
-// entirely until LAN Only Liveview is enabled, which makes an open socket the
-// answer rather than evidence for it.
-func liveview(ctx context.Context, host string) Result {
-	if err := dial(ctx, host, RTSPSPort); err != nil {
-		return Result{Name: CheckLiveview, Detail: fmt.Sprintf(
-			"%s closed: %v; enable LAN Only Liveview on the printer",
-			RTSPSPort, err)}
-	}
-	return Result{Name: CheckLiveview, Detail: "LAN Only Liveview is enabled", OK: true}
+	return ""
 }
 
 // grab is the only check that proves the thing the service actually does. An
@@ -154,19 +107,4 @@ func grab(ctx context.Context, cam *camera.Camera, frame string) Result {
 		return Result{Name: CheckCamera, Detail: fmt.Sprintf("live view returns frames (%d bytes)", info.Size()), OK: true}
 	}
 	return Result{Name: CheckCamera, Detail: fmt.Sprintf("%s (%d bytes)", filepath.Clean(dest), info.Size()), OK: true}
-}
-
-// skipped says why a question was not asked, which is more use than an
-// invented failure for it.
-func skipped(name, host string) Result {
-	return Result{Name: name, Detail: "not checked; " + host + " is unreachable"}
-}
-
-func dial(ctx context.Context, host, port string) error {
-	dialer := &net.Dialer{Timeout: dialTimeout}
-	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, port))
-	if err != nil {
-		return err
-	}
-	return conn.Close()
 }

@@ -1,7 +1,6 @@
 package service
 
 import (
-	"crypto/tls"
 	"fmt"
 	"io"
 	"os"
@@ -20,16 +19,6 @@ const (
 	outputFilePerm   = 0o644
 	secondsPerMinute = 60
 )
-
-// insecureTLS accepts the printer's self-signed certificate.
-//
-// Not a weakening of anything: the printer issues its own certificate for its
-// own LAN address and there is no CA to validate against. Confidentiality on
-// the wire is preserved; only the identity check is skipped, and the peer is
-// pinned by IP on the local network.
-func insecureTLS() *tls.Config {
-	return &tls.Config{InsecureSkipVerify: true} //nolint:gosec // see above
-}
 
 // stagingWritable proves the staging tree can be written to, rather than
 // assuming it: a read-only mount or a container running as the wrong user

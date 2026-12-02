@@ -39,13 +39,18 @@ something: the rewrite lands in the working tree, not the index.
 | Package | Owns |
 | --- | --- |
 | `internal/config` | Env parsing and validation; every default lives here as a named constant |
-| `internal/telemetry` | Decoding the MQTT report topic into a merged `State` |
+| `internal/telemetry` | The caption's filament summary. Decoding and merging reports is `github.com/layerdeck/bambu-mqtt/report` |
 | `internal/camera` | ffmpeg/ffprobe: `Grab`, `Encode`, `Crop`, `Dimensions` |
 | `internal/session` | The on-disk job (`staging/job-<task_id>/state.json`) and its lifecycle |
-| `internal/probe` | The four printer checks (reachable, access, liveview, a real grab) shared by preflight and `debug` |
+| `internal/probe` | The four printer checks shared by preflight and `debug`: the module's reachable, access and liveview checks, plus a real grab |
 | `internal/uploader` | The multipart POST and its retryable/terminal error |
 | `internal/service` | Wiring: MQTT lifecycle, capture, finalise, `/metrics`, `/healthz` |
 | `internal/debug` | The one-shot `debug` subcommand |
+
+The printer protocols live in the shared module `github.com/layerdeck/bambu-mqtt`
+(also used by the Layerdeck CLI): `mqtt` (the connection, topics and pushall),
+`report` (merging report deltas), `ftps` (the file store) and `probe`. Change
+printer-protocol behaviour there, not here.
 
 Three entry points share the loop: the daemon (posts), `record` (keeps the
 file locally; no `MEDIA_API_*` needed), and `debug` (one diagnostic dump).
@@ -56,11 +61,11 @@ import each other.
 
 ## Invariants worth not breaking
 
-- **Reports are deltas, not snapshots.** `telemetry.State` merges into a map.
+- **Reports are deltas, not snapshots.** `report.State` (in bambu-mqtt) merges into a map.
   Assigning a decoded struct would wipe `gcode_state` every time the printer
   sends `{"layer_num": N}` alone. The flip side: job-scoped fields must be
   dropped when `task_id` changes, or the previous print's layer count silences
-  the next one (`telemetry.jobScoped`).
+  the next one (`report.jobScoped`).
 - **Job identity is `task_id`, falling back to `lan_task_id`.** Cloud prints
   populate one and zero the other; LAN prints do the reverse. Reading only one
   breaks resume for half of all prints.
@@ -82,7 +87,7 @@ import each other.
   those checks and not the ffmpeg ones, because an unreachable printer is not
   a question about filters.
 - **The plate preview is fetched during the print, not after.** A cloud job's
-  3mf exists on the printer only while it prints; `internal/ftps` exists
+  3mf exists on the printer only while it prints; bambu-mqtt's `ftps` exists
   because its vsFTPd needs implicit TLS, a resumed session on the data
   channel, and the transfer command before the handshake.
 - **The overlay is never load-bearing.** The font is bundled into the binary,

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"html"
 	"log/slog"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,7 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/layerdeck/bambu-mqtt/mqtt"
+	"github.com/layerdeck/bambu-mqtt/report"
 
 	"github.com/openserbia/bambu-timelapse/internal/camera"
 	"github.com/openserbia/bambu-timelapse/internal/config"
@@ -37,7 +37,6 @@ const (
 	connectRetryInterval = 10 * time.Second
 	maxReconnectInterval = 60 * time.Second
 	mqttKeepAlive        = 30 * time.Second
-	disconnectGraceMS    = 2000
 
 	// captureDrainLimit bounds how long finalisation waits for an in-flight
 	// grab; a stuck ffmpeg must not hold up the post forever.
@@ -51,9 +50,6 @@ const (
 	// Filename component limits, matching what the media API enforces.
 	printerNameLimit = 20
 	jobNameLimit     = 60
-
-	// mqttPort is the printer's TLS MQTT listener.
-	mqttPort = "8883"
 
 	// mibShift converts bytes to MiB for log lines.
 	mibShift = 20
@@ -195,7 +191,7 @@ type artifactJob struct {
 type Service struct {
 	cfg       *config.Config
 	log       *slog.Logger
-	state     *telemetry.State
+	state     *report.State
 	store     *session.Store
 	cam       *camera.Camera
 	tools     camera.Tools
@@ -271,7 +267,7 @@ func New(cfg *config.Config, log *slog.Logger) (*Service, error) {
 		cfg:   cfg,
 		tools: tools,
 		log:   log,
-		state: telemetry.NewState(),
+		state: report.NewState(),
 		store: store,
 		cam:   camera.New(cfg.Host, cfg.AccessCode, cfg.CaptureTimeout, tools),
 		up:    uploader.New(cfg.APIURL, cfg.APIToken, cfg.APIFields),
@@ -360,7 +356,7 @@ func (s *Service) RunTimed(ctx context.Context, every time.Duration, maxFrames i
 		select {
 		case <-ctx.Done():
 			s.log.Info("stopping; encoding what was captured", "frames", sess.Frames)
-			s.finalize(sess, telemetry.StateFinish, true)
+			s.finalize(sess, report.StateFinish, true)
 			return nil
 		case <-ticker.C:
 		}
@@ -380,7 +376,7 @@ func (s *Service) RunTimed(ctx context.Context, every time.Duration, maxFrames i
 		s.log.Info("frame captured", "n", sess.Frames)
 	}
 
-	s.finalize(sess, telemetry.StateFinish, true)
+	s.finalize(sess, report.StateFinish, true)
 	return nil
 }
 
@@ -405,42 +401,38 @@ func (s *Service) Run(ctx context.Context) error {
 		go s.retryParked(ctx)
 	}
 
-	opts := mqtt.NewClientOptions().
-		AddBroker("ssl://" + net.JoinHostPort(s.cfg.Host, mqttPort)).
-		SetClientID(fmt.Sprintf("bambu-timelapse-%d", s.clock.Now().UnixNano())).
-		SetUsername("bblp").
-		SetPassword(s.cfg.AccessCode).
-		// The printer presents a self-signed certificate for its own LAN IP.
-		SetTLSConfig(insecureTLS()).
-		SetAutoReconnect(true).
-		SetConnectRetry(true).
-		SetConnectRetryInterval(connectRetryInterval).
-		SetMaxReconnectInterval(maxReconnectInterval).
-		SetKeepAlive(mqttKeepAlive).
-		// Sequential delivery: onMessage merges into shared state and trips the
-		// one-shot reconcile latch. Concurrent callbacks would race both.
-		SetOrderMatters(true)
-
-	opts.OnConnect = s.onConnect
-	opts.OnConnectionLost = func(_ mqtt.Client, err error) {
-		s.mqttUp.Store(false)
-		s.m.MQTTUp.Set(0)
-		s.noteLifecycleGap()
-		s.log.Warn("mqtt connection lost", "err", err)
-	}
-
-	client := mqtt.NewClient(opts)
-	token := client.Connect()
-	token.Wait()
-	if err := token.Error(); err != nil {
-		// Not fatal: SetConnectRetry keeps trying, and a printer that is simply
-		// powered off should not crash-loop the container.
+	// The client delivers reports one at a time, in order: onReport merges
+	// into shared state and trips the one-shot reconcile latch, and
+	// concurrent callbacks would race both. The printer's self-signed
+	// certificate is accepted (the module's default TLS config).
+	client := mqtt.New(mqtt.Options{
+		Host:                 s.cfg.Host,
+		Serial:               s.cfg.Serial,
+		AccessCode:           s.cfg.AccessCode,
+		ClientID:             fmt.Sprintf("bambu-timelapse-%d", s.clock.Now().UnixNano()),
+		KeepAlive:            mqttKeepAlive,
+		Reconnect:            true,
+		ConnectRetryInterval: connectRetryInterval,
+		MaxReconnectInterval: maxReconnectInterval,
+		OnReport:             s.onReport,
+		OnConnect:            s.onConnect,
+		OnConnectionLost: func(err error) {
+			s.mqttUp.Store(false)
+			s.m.MQTTUp.Set(0)
+			s.noteLifecycleGap()
+			s.log.Warn("mqtt connection lost", "err", err)
+		},
+	})
+	// Returns once connected, or when ctx ends. Not fatal either way: the
+	// client keeps retrying, and a printer that is simply powered off should
+	// not crash-loop the container.
+	if err := client.Connect(ctx); err != nil && ctx.Err() == nil {
 		s.log.Error("initial mqtt connect failed; retrying in background", "err", err)
 	}
 
 	<-ctx.Done()
 	s.log.Info("shutting down; waiting for in-flight finalisation")
-	client.Disconnect(disconnectGraceMS)
+	client.Close()
 	s.shutdown()
 	return nil
 }
@@ -508,39 +500,36 @@ func (s *Service) stopArtifacts() {
 	close(s.artifactDone)
 }
 
-func (s *Service) onConnect(client mqtt.Client) {
+// onConnect runs after every (re)connection. The client has already
+// subscribed and asked for a full snapshot: reports are deltas and a full one
+// arrives only every 20-55s, so without it a reconnect leaves the service
+// blind for up to a minute, exactly when it most needs to know whether a job
+// is still running and which one.
+func (s *Service) onConnect(err error) {
 	s.mqttUp.Store(true)
 	s.m.MQTTUp.Set(1)
 
-	topic := fmt.Sprintf("device/%s/report", s.cfg.Serial)
-	if token := client.Subscribe(topic, 0, s.onMessage); token.Wait() && token.Error() != nil {
-		s.log.Error("subscribe failed", "topic", topic, "err", token.Error())
+	topic := mqtt.ReportTopic(s.cfg.Serial)
+	if errors.Is(err, mqtt.ErrSubscribe) {
+		s.log.Error("subscribe failed", "topic", topic, "err", err)
 		return
 	}
 	s.log.Info("connected", "topic", topic)
-
-	// Ask for a full snapshot immediately. Reports are deltas and a full one
-	// arrives only every 20-55s, so without this a reconnect leaves the service
-	// blind for up to a minute, exactly when it most needs to know whether a
-	// job is still running and which one.
-	req := fmt.Sprintf("device/%s/request", s.cfg.Serial)
-	payload := `{"pushing":{"sequence_id":"0","command":"pushall"}}`
-	if token := client.Publish(req, 0, false, payload); token.Wait() && token.Error() != nil {
-		s.log.Warn("pushall request failed; falling back to periodic reports",
-			"err", token.Error())
+	if err != nil {
+		s.log.Warn("pushall request failed; falling back to periodic reports", "err", err)
 	}
 }
 
-func (s *Service) onMessage(_ mqtt.Client, msg mqtt.Message) {
+func (s *Service) onReport(payload []byte) {
 	s.lastReport.Store(s.clock.Now().Unix())
-	s.processReport(msg.Payload())
+	s.processReport(payload)
 }
 
 // processReport is the MQTT callback's lifecycle path, factored so tests can
-// feed ordinary merged deltas without fabricating an mqtt.Message.
+// feed ordinary merged deltas without a broker.
 func (s *Service) processReport(payload []byte) {
-	evidence, report := telemetry.Evidence(payload)
-	if !report || !s.state.Merge(payload) {
+	evidence, isReport := report.Evidence(payload)
+	if !isReport || !s.state.Merge(payload) {
 		return
 	}
 	s.observe()
@@ -561,10 +550,10 @@ func (s *Service) startObserved(startup bool) bool {
 	s.mu.Lock()
 	continuous, previous := s.lifecycleContinuous, s.previousGCodeState
 	s.mu.Unlock()
-	if startup || !continuous || s.state.TaskID() == "" || s.state.GcodeState() != telemetry.StateRunning {
+	if startup || !continuous || s.state.TaskID() == "" || s.state.GcodeState() != report.StateRunning {
 		return false
 	}
-	return previous != telemetry.StateRunning && previous != telemetry.StatePause
+	return previous != report.StateRunning && previous != report.StatePause
 }
 
 func (s *Service) rememberLifecycle() {
@@ -578,7 +567,7 @@ func (s *Service) rememberLifecycle() {
 // whether it includes a trustworthy observed start. Terminal reports clear
 // the candidate. A RUNNING delta without an explicit identity waits for a
 // later task-id delta rather than borrowing one from merged telemetry.
-func (s *Service) observeLifecycle(startup bool, evidence telemetry.LifecycleEvidence) (taskID string, startedHere bool, terminal *terminalObservation) {
+func (s *Service) observeLifecycle(startup bool, evidence report.LifecycleEvidence) (taskID string, startedHere bool, terminal *terminalObservation) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -602,12 +591,12 @@ func (s *Service) observeLifecycle(startup bool, evidence telemetry.LifecycleEvi
 // watched happen from a merged terminal value that merely arrived after a
 // restart or MQTT gap. The state has already merged, so FAILED takes its layer
 // from the same terminal observation rather than from later telemetry.
-func (s *Service) observeTerminalLocked(startup bool, evidence telemetry.LifecycleEvidence) *terminalObservation {
+func (s *Service) observeTerminalLocked(startup bool, evidence report.LifecycleEvidence) *terminalObservation {
 	if !evidence.HasState || !isTerminalState(evidence.State) {
 		return nil
 	}
 	observation := &terminalObservation{state: evidence.State, endedAt: s.clock.Now().UTC()}
-	if evidence.State == telemetry.StateFailed {
+	if evidence.State == report.StateFailed {
 		layer := s.state.Layer()
 		observation.failureLayer = &layer
 	}
@@ -623,10 +612,10 @@ func (s *Service) observeTerminalLocked(startup bool, evidence telemetry.Lifecyc
 }
 
 func isActiveState(state string) bool {
-	return state == telemetry.StateRunning || state == telemetry.StatePause
+	return state == report.StateRunning || state == report.StatePause
 }
 
-func (s *Service) applyLifecycleEvidence(evidence telemetry.LifecycleEvidence) {
+func (s *Service) applyLifecycleEvidence(evidence report.LifecycleEvidence) {
 	if evidence.HasState && isTerminalState(evidence.State) {
 		s.lifecycleTaskID = ""
 		return
@@ -636,15 +625,15 @@ func (s *Service) applyLifecycleEvidence(evidence telemetry.LifecycleEvidence) {
 	}
 }
 
-func (s *Service) observedStartFromEvidence(startup bool, evidence telemetry.LifecycleEvidence) bool {
+func (s *Service) observedStartFromEvidence(startup bool, evidence report.LifecycleEvidence) bool {
 	switch {
 	case startup || !s.lifecycleContinuous:
 		s.lifecycleStartPending = false
-	case evidence.HasState && evidence.State != telemetry.StateRunning:
+	case evidence.HasState && evidence.State != report.StateRunning:
 		s.lifecycleStartPending = false
-	case evidence.HasState && s.previousGCodeState != telemetry.StateRunning && s.previousGCodeState != telemetry.StatePause:
+	case evidence.HasState && s.previousGCodeState != report.StateRunning && s.previousGCodeState != report.StatePause:
 		return s.startOrPend()
-	case s.lifecycleStartPending && s.lifecycleTaskID != "" && s.state.GcodeState() == telemetry.StateRunning:
+	case s.lifecycleStartPending && s.lifecycleTaskID != "" && s.state.GcodeState() == report.StateRunning:
 		s.lifecycleStartPending = false
 		return true
 	}
@@ -661,7 +650,7 @@ func (s *Service) startOrPend() bool {
 }
 
 func isTerminalState(state string) bool {
-	return state == telemetry.StateFinish || state == telemetry.StateFailed || state == telemetry.StateIdle
+	return state == report.StateFinish || state == report.StateFailed || state == report.StateIdle
 }
 
 func (s *Service) noteLifecycleGap() {
@@ -686,7 +675,7 @@ func (s *Service) observe() {
 // process: a crash, a reboot, or a container restart mid-print.
 func (s *Service) reconcile() {
 	live := s.state.TaskID()
-	running := s.state.GcodeState() == telemetry.StateRunning || s.state.GcodeState() == telemetry.StatePause
+	running := s.state.GcodeState() == report.StateRunning || s.state.GcodeState() == report.StatePause
 
 	sessions, err := s.store.List()
 	if err != nil {
@@ -767,17 +756,17 @@ func (s *Service) handleTask(taskID string, startedHere bool, terminal *terminal
 	s.mu.Unlock()
 
 	switch st {
-	case telemetry.StateRunning, telemetry.StatePause:
+	case report.StateRunning, report.StatePause:
 		cur = s.replaceActiveSession(cur, taskID)
 		if cur == nil {
-			observedStart := st == telemetry.StateRunning && startedHere
+			observedStart := st == report.StateRunning && startedHere
 			cur = s.begin(taskID, observedStart)
 			if cur == nil {
 				return
 			}
 		}
 		s.requestArtifacts(cur, s.state.GcodeFile())
-		if st == telemetry.StatePause {
+		if st == report.StatePause {
 			return
 		}
 		s.mu.Lock()
@@ -792,7 +781,7 @@ func (s *Service) handleTask(taskID string, startedHere bool, terminal *terminal
 		if newLayer {
 			s.capture(cur, layer)
 		}
-	case telemetry.StateFinish, telemetry.StateFailed, telemetry.StateIdle:
+	case report.StateFinish, report.StateFailed, report.StateIdle:
 		s.handleTerminal(cur, st, terminal)
 	}
 }
@@ -1086,7 +1075,7 @@ func (s *Service) record(sess *session.Session) {
 	sess.Nozzle.Add(s.state.Nozzle())
 	sess.Bed.Add(s.state.Bed())
 	if sess.Filament == "" {
-		sess.Filament = s.state.Filament()
+		sess.Filament = telemetry.Filament(s.state)
 	}
 	if sess.TotalLayers == 0 {
 		sess.TotalLayers = s.state.TotalLayers()
@@ -1275,31 +1264,31 @@ func (s *Service) enqueueLifecycleReport(sess *session.Session, observation *ter
 		return
 	}
 
-	report := layerdeck.Report{
+	lifecycle := layerdeck.Report{
 		GCodeHash: *sess.GCodeHash, PlateName: *sess.PlateName, PrinterID: s.cfg.LayerdeckPrinterID,
 		EndedAt: &observation.endedAt,
 	}
 	if sess.Engine != nil {
-		report.Engine = *sess.Engine
+		lifecycle.Engine = *sess.Engine
 	}
 	if sess.SlicerVersion != nil {
-		report.SlicerVersion = *sess.SlicerVersion
+		lifecycle.SlicerVersion = *sess.SlicerVersion
 	}
 	if sess.StartObserved {
 		startedAt := sess.StartedAt.UTC()
-		report.StartedAt = &startedAt
+		lifecycle.StartedAt = &startedAt
 	}
 	switch observation.state {
-	case telemetry.StateFinish:
-		report.State = layerdeck.StateCompleted
-		report.Result = "success"
-	case telemetry.StateFailed:
-		report.State = layerdeck.StateFailed
-		report.FailureLayer = observation.failureLayer
-	case telemetry.StateIdle:
-		report.State = layerdeck.StateCancelled
+	case report.StateFinish:
+		lifecycle.State = layerdeck.StateCompleted
+		lifecycle.Result = "success"
+	case report.StateFailed:
+		lifecycle.State = layerdeck.StateFailed
+		lifecycle.FailureLayer = observation.failureLayer
+	case report.StateIdle:
+		lifecycle.State = layerdeck.StateCancelled
 	}
-	if err := s.reports.Enqueue(report); err != nil {
+	if err := s.reports.Enqueue(lifecycle); err != nil {
 		s.log.Error("cannot enqueue Layerdeck lifecycle report", "task_id", sess.TaskID, "err", err)
 	}
 }
@@ -1471,9 +1460,9 @@ func (s *Service) filename(sess *session.Session) string {
 func (s *Service) caption(sess *session.Session, endState string, elapsed time.Duration) string {
 	icon := "❔"
 	switch endState {
-	case telemetry.StateFinish:
+	case report.StateFinish:
 		icon = "✅"
-	case telemetry.StateFailed:
+	case report.StateFailed:
 		icon = "❌"
 	}
 	var b strings.Builder

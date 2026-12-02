@@ -244,7 +244,9 @@ because that is the only time it is there: a cloud print's 3mf is downloaded to
 the internal store for the duration and deleted afterwards. The printer's
 vsFTPd wants implicit TLS on 990, wants the data connection to resume the
 control connection's TLS session, and starts that handshake only after the
-transfer command. `internal/ftps` is those three things and nothing else.
+transfer command. The `ftps` package of
+[bambu-mqtt](https://github.com/layerdeck/bambu-mqtt) is those three things
+and nothing else.
 `bambu-timelapse debug` prints what the store currently holds; on an idle
 printer the honest answer is "empty".
 

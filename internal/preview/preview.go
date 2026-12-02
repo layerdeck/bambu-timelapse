@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/openserbia/bambu-timelapse/internal/ftps"
+	"github.com/layerdeck/bambu-mqtt/ftps"
 )
 
 const previewLimit = 8 << 20
@@ -54,17 +54,17 @@ func Fetch(
 	archiveLimit, gcodeLimit int64,
 	timeout time.Duration,
 ) (Artifact, error) {
-	client, err := ftps.Dial(ctx, host, accessCode, timeout)
+	client, err := ftps.Dial(ctx, host, accessCode, ftps.Options{Timeout: timeout})
 	if err != nil {
 		return Artifact{}, err
 	}
 	defer func() { _ = client.Close() }()
 
-	archive, err := findArchive(ctx, client, jobName, timeout)
+	archive, err := findArchive(ctx, client, jobName)
 	if err != nil {
 		return Artifact{}, err
 	}
-	return fetchIdentityArchive(ctx, client, archive, gcodeFile, scratchDir, archiveLimit, gcodeLimit, timeout)
+	return fetchIdentityArchive(ctx, client, archive, gcodeFile, scratchDir, archiveLimit, gcodeLimit)
 }
 
 // FetchPreview preserves the old best-effort preview path. It is deliberately
@@ -76,16 +76,16 @@ func FetchPreview(
 	archiveLimit int64,
 	timeout time.Duration,
 ) ([]byte, error) {
-	client, err := ftps.Dial(ctx, host, accessCode, timeout)
+	client, err := ftps.Dial(ctx, host, accessCode, ftps.Options{Timeout: timeout})
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = client.Close() }()
-	archive, err := findPreviewArchive(ctx, client, jobName, timeout)
+	archive, err := findPreviewArchive(ctx, client, jobName)
 	if err != nil {
 		return nil, err
 	}
-	tmp, err := fetchArchiveFile(ctx, client, archive, scratchDir, archiveLimit, timeout)
+	tmp, err := fetchArchiveFile(ctx, client, archive, scratchDir, archiveLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -98,9 +98,8 @@ func fetchIdentityArchive(
 	client *ftps.Client,
 	archive, gcodeFile, scratchDir string,
 	archiveLimit, gcodeLimit int64,
-	timeout time.Duration,
 ) (Artifact, error) {
-	tmpName, err := fetchArchiveFile(ctx, client, archive, scratchDir, archiveLimit, timeout)
+	tmpName, err := fetchArchiveFile(ctx, client, archive, scratchDir, archiveLimit)
 	if err != nil {
 		return Artifact{}, err
 	}
@@ -113,14 +112,13 @@ func fetchArchiveFile(
 	client *ftps.Client,
 	archive, scratchDir string,
 	archiveLimit int64,
-	timeout time.Duration,
 ) (string, error) {
 	tmp, err := createArchiveFile(scratchDir)
 	if err != nil {
 		return "", fmt.Errorf("create archive file: %w", err)
 	}
 	tmpName := tmp.Name()
-	if err := client.RetrieveTo(ctx, archive, tmp, archiveLimit, timeout); err != nil {
+	if _, err := client.RetrieveTo(ctx, archive, tmp, archiveLimit); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
 		return "", fmt.Errorf("fetch %s: %w", archive, err)
@@ -138,14 +136,14 @@ func createArchiveFile(scratchDir string) (*os.File, error) {
 
 // findArchive accepts exactly one 3MF with the snapshotted job name. A title
 // is evidence only when it picks one file, never a reason to choose the first.
-func findArchive(ctx context.Context, client *ftps.Client, jobName string, timeout time.Duration) (string, error) {
+func findArchive(ctx context.Context, client *ftps.Client, jobName string) (string, error) {
 	want := archiveJobStem(jobName)
 	if want == "" {
 		return "", errors.New("3mf job name is empty")
 	}
 	var found []string
 	for _, dir := range searchDirs {
-		lines, err := client.List(ctx, dir, timeout)
+		lines, err := client.List(ctx, dir)
 		if err != nil {
 			return "", err
 		}
@@ -191,10 +189,10 @@ func selectArchive(jobName string, found []string) (string, error) {
 	return found[0], nil
 }
 
-func findPreviewArchive(ctx context.Context, client *ftps.Client, jobName string, timeout time.Duration) (string, error) {
+func findPreviewArchive(ctx context.Context, client *ftps.Client, jobName string) (string, error) {
 	var found []string
 	for _, dir := range searchDirs {
-		lines, err := client.List(ctx, dir, timeout)
+		lines, err := client.List(ctx, dir)
 		if err != nil {
 			return "", err
 		}

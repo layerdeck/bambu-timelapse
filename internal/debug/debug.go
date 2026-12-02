@@ -8,19 +8,20 @@ package debug
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"sort"
 	"time"
 
-	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/layerdeck/bambu-mqtt/ftps"
+	"github.com/layerdeck/bambu-mqtt/mqtt"
+	bambureport "github.com/layerdeck/bambu-mqtt/report"
 
 	"github.com/openserbia/bambu-timelapse/internal/camera"
 	"github.com/openserbia/bambu-timelapse/internal/config"
-	"github.com/openserbia/bambu-timelapse/internal/ftps"
 	"github.com/openserbia/bambu-timelapse/internal/probe"
 	"github.com/openserbia/bambu-timelapse/internal/telemetry"
 )
@@ -34,9 +35,6 @@ const (
 	// ftpsTimeout bounds the file-store probe; it is a diagnostic, not a
 	// transfer, and a printer that is slow to answer has answered.
 	ftpsTimeout = 10 * time.Second
-	// disconnectGraceMS lets the broker see a clean DISCONNECT rather than a
-	// dropped socket.
-	disconnectGraceMS = 500
 )
 
 // report accumulates writes and keeps the first error, so a long run of
@@ -154,7 +152,7 @@ func printer(ctx context.Context, cfg *config.Config, tools camera.Tools, frame 
 // printing, so an empty store on an idle printer is the normal answer and a
 // print in progress is when this is worth asking.
 func files(ctx context.Context, cfg *config.Config, rw *report) {
-	client, err := ftps.Dial(ctx, cfg.Host, cfg.AccessCode, ftpsTimeout)
+	client, err := ftps.Dial(ctx, cfg.Host, cfg.AccessCode, ftps.Options{Timeout: ftpsTimeout})
 	if err != nil {
 		rw.printf("  unreachable: %v\n", err)
 		return
@@ -163,7 +161,7 @@ func files(ctx context.Context, cfg *config.Config, rw *report) {
 
 	found := 0
 	for _, dir := range []string{"/", "/cache/"} {
-		lines, err := client.List(ctx, dir, ftpsTimeout)
+		lines, err := client.List(ctx, dir)
 		if err != nil {
 			rw.printf("  %-9s %v\n", dir, err)
 			continue
@@ -178,48 +176,40 @@ func files(ctx context.Context, cfg *config.Config, rw *report) {
 	}
 }
 
-func snapshot(ctx context.Context, cfg *config.Config, wait time.Duration) (*telemetry.State, error) {
-	state := telemetry.NewState()
+func snapshot(ctx context.Context, cfg *config.Config, wait time.Duration) (*bambureport.State, error) {
+	state := bambureport.NewState()
 	got := make(chan struct{}, 1)
 
-	opts := mqtt.NewClientOptions().
-		AddBroker("ssl://" + net.JoinHostPort(cfg.Host, probe.MQTTPort)).
-		SetClientID(fmt.Sprintf("bambu-debug-%d", time.Now().UnixNano())).
-		SetUsername("bblp").
-		SetPassword(cfg.AccessCode).
-		SetTLSConfig(&tls.Config{InsecureSkipVerify: true}). //nolint:gosec // self-signed cert for the printer's own LAN address
-		SetConnectTimeout(connectWait).
-		SetOrderMatters(true)
-
-	opts.OnConnect = func(c mqtt.Client) {
-		c.Subscribe(fmt.Sprintf("device/%s/report", cfg.Serial), 0,
-			func(_ mqtt.Client, m mqtt.Message) {
-				if state.Merge(m.Payload()) {
-					select {
-					case got <- struct{}{}:
-					default:
-					}
+	// The client asks for pushall on connect: without it the first message
+	// is often a tiny delta and the summary would read as mostly empty for up
+	// to a minute.
+	client := mqtt.New(mqtt.Options{
+		Host:           cfg.Host,
+		Serial:         cfg.Serial,
+		AccessCode:     cfg.AccessCode,
+		ClientID:       fmt.Sprintf("bambu-debug-%d", time.Now().UnixNano()),
+		ConnectTimeout: connectWait,
+		OnReport: func(payload []byte) {
+			if state.Merge(payload) {
+				select {
+				case got <- struct{}{}:
+				default:
 				}
-			})
-		// Without pushall the first message is often a tiny delta and the
-		// summary would read as mostly empty for up to a minute.
-		c.Publish(fmt.Sprintf("device/%s/request", cfg.Serial), 0, false,
-			`{"pushing":{"sequence_id":"0","command":"pushall"}}`)
+			}
+		},
+	})
+	connectCtx, cancel := context.WithTimeout(ctx, connectWait)
+	defer cancel()
+	if err := client.Connect(connectCtx); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			// Said plainly: a tool whose whole job is telling you why the
+			// printer is unreachable should not answer with a bare timeout.
+			return nil, fmt.Errorf("mqtt connect: no answer from %s within %s",
+				cfg.Host, connectWait)
+		}
+		return nil, err
 	}
-
-	client := mqtt.NewClient(opts)
-	token := client.Connect()
-	if !token.WaitTimeout(connectWait) {
-		// A timeout leaves the token with no error to wrap, which printed as
-		// "mqtt connect: %!w(<nil>)", the least useful line in a tool whose
-		// whole job is telling you why the printer is unreachable.
-		return nil, fmt.Errorf("mqtt connect: no answer from %s within %s",
-			cfg.Host, connectWait)
-	}
-	if err := token.Error(); err != nil {
-		return nil, fmt.Errorf("mqtt connect: %w", err)
-	}
-	defer client.Disconnect(disconnectGraceMS)
+	defer client.Close()
 
 	deadline := time.After(wait)
 	seen := 0
@@ -250,14 +240,14 @@ func dumpRaw(rw *report, raw map[string]any) error {
 	return rw.err
 }
 
-func summarise(rw *report, state *telemetry.State, raw map[string]any) {
+func summarise(rw *report, state *bambureport.State, raw map[string]any) {
 	rw.printf("  state          %s\n", state.GcodeState())
 	rw.printf("  job            %s\n", state.JobName())
 	rw.printf("  task id        %s   (resume key)\n", state.TaskID())
 	rw.printf("  layer          %d / %d  (%d%%)\n",
 		state.Layer(), state.TotalLayers(), state.Progress())
 	rw.printf("  nozzle / bed   %.0f°C / %.0f°C\n", state.Nozzle(), state.Bed())
-	rw.printf("  filament       %s\n", state.Filament())
+	rw.printf("  filament       %s\n", telemetry.Filament(state))
 
 	rw.println("\n== camera & storage ==")
 	if cam, ok := raw["ipcam"].(map[string]any); ok {

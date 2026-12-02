@@ -1,9 +1,8 @@
 package service
 
 import (
+	"github.com/layerdeck/bambu-mqtt/report"
 	"github.com/prometheus/client_golang/prometheus"
-
-	"github.com/openserbia/bambu-timelapse/internal/telemetry"
 )
 
 // Metrics is the service's Prometheus surface.
@@ -29,8 +28,8 @@ type Metrics struct {
 }
 
 var knownStates = []string{
-	telemetry.StateRunning, telemetry.StatePause, telemetry.StateFinish,
-	telemetry.StateFailed, telemetry.StateIdle,
+	report.StateRunning, report.StatePause, report.StateFinish,
+	report.StateFailed, report.StateIdle,
 }
 
 // NewMetrics builds and registers the metric set on a private registry, so
